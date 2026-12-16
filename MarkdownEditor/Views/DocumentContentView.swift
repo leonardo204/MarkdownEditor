@@ -69,16 +69,20 @@ struct DocumentContentView: View {
             showOutline: showOutline,
             outlineState: outlineState,
             onSelectHeading: { lineNumber, headingIndex in
-                DebugLogger.shared.log("[Outline] === HEADING CLICKED === line:\(lineNumber), index:\(headingIndex), target:\(appState.outlineScrollTarget), currentLine(before):\(outlineState.currentLine)")
+                DebugLogger.shared.log("[Outline] === HEADING CLICKED === line:\(lineNumber), index:\(headingIndex), currentLine(before):\(outlineState.currentLine)")
                 // 아웃라인 클릭 타임스탬프 기록 (프리뷰 smooth scroll 동안 스크롤 기반 덮어쓰기 방지)
                 scrollSyncManager.lastOutlineClickTime = CACurrentMediaTime()
+                if !scrollSyncManager.isEditorVisible {
+                    // 에디터가 숨겨져 있으면 커서 이동 콜백이 없으므로 하이라이트를 직접 갱신한다
+                    outlineState.currentLine = lineNumber
+                }
                 moveCursorToLine(lineNumber)
                 DebugLogger.shared.log("[Outline] after moveCursorToLine, currentLine:\(outlineState.currentLine)")
-                switch appState.outlineScrollTarget {
-                case .editor:
-                    scrollEditorToLine(lineNumber)
-                case .preview:
-                    scrollPreviewToHeading(headingIndex)
+                // 에디터와 프리뷰를 같은 제목으로 이동시킨다.
+                // 클릭 직후에는 에디터 스크롤 기반 동기화가 억제되므로 프리뷰를 직접 이동시킨다.
+                scrollEditorToLine(lineNumber)
+                if let webView = scrollSyncManager.previewWebView {
+                    scrollSyncManager.scrollPreviewToLine(lineNumber, in: webView)
                 }
                 DebugLogger.shared.log("[Outline] after scroll, currentLine:\(outlineState.currentLine)")
             },
@@ -91,6 +95,16 @@ struct DocumentContentView: View {
         .onAppear {
             DebugLogger.shared.log("DocumentContentView.onAppear")
             updatePreview()
+            scrollSyncManager.onPreviewLineChange = { line in
+                guard showOutline,
+                      CACurrentMediaTime() - scrollSyncManager.lastOutlineClickTime >= 1.0,
+                      outlineState.currentLine != line else { return }
+                outlineState.currentLine = line
+            }
+        }
+        .onChange(of: documentManager.currentFileURL) { _ in
+            // 다른 문서의 위치를 이어받지 않는다
+            scrollSyncManager.lastPreviewLine = 0
         }
         .onChange(of: documentManager.content) { _ in
             // DocumentManager의 content가 외부에서 변경될 때 (파일 로드 등)
@@ -149,6 +163,19 @@ struct DocumentContentView: View {
         .onChange(of: appState.showPreviewPane) { show in
             if show { updatePreview() }
         }
+        .onChange(of: appState.showEditorPane) { show in
+            guard appState.showPreviewPane else { return }
+            // 폭 변화로 생기는 스크롤 이벤트가 덮어쓰기 전에 현재 위치를 기억한다
+            let line = scrollSyncManager.lastPreviewLine
+            scrollSyncManager.beginLoadSettling()
+            // 패널 추가·제거와 폭 변경이 반영된 다음에 처리한다
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                scrollSyncManager.realign(toLine: line, restoresEvenSplit: show)
+                if !show && findReplaceManager.isVisible {
+                    findReplaceManager.searchTarget = .preview
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("RequestSaveBeforeImage"))) { notification in
             handleSaveBeforeImageDrop(notification: notification)
         }
@@ -157,7 +184,9 @@ struct DocumentContentView: View {
     // MARK: - 윈도우 스코핑
     private func isMyWindow(_ notification: NotificationCenter.Publisher.Output) -> Bool {
         guard let senderWindow = notification.object as? NSWindow else { return true }
-        guard let myWindow = actionHandler.textView?.window else { return false }
+        // 에디터가 숨겨져 있으면 프리뷰가 속한 윈도우로 판단한다
+        guard let myWindow = actionHandler.textView?.window
+                ?? scrollSyncManager.previewWebView?.window else { return false }
         return senderWindow === myWindow
     }
 
@@ -166,7 +195,10 @@ struct DocumentContentView: View {
     /// 아웃라인이 열릴 때 현재 커서 라인을 outlineState에 반영한다.
     /// (닫혀 있는 동안 갱신을 스킵하므로 열리는 시점에 한 번 맞춰준다)
     private func seedOutlineCurrentLine() {
-        guard let textView = actionHandler.textView else { return }
+        guard let textView = actionHandler.textView else {
+            outlineState.currentLine = Int(scrollSyncManager.lastPreviewLine)
+            return
+        }
         let nsText = textView.string as NSString
         let location = min(textView.selectedRange().location, nsText.length)
         let line = nsText.substring(to: location).components(separatedBy: "\n").count - 1
@@ -249,25 +281,11 @@ struct DocumentContentView: View {
         layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: location))
         let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         let lineRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-        let targetY = lineRect.origin.y + textView.textContainerInset.height
+        // 문서 끝을 넘겨 빈 영역이 보이지 않게 한다
+        let maxY = max(0, textView.frame.height - scrollView.contentView.bounds.height)
+        let targetY = min(lineRect.origin.y + textView.textContainerInset.height, maxY)
         scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: targetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    // MARK: - 프리뷰 헤딩으로 스크롤
-
-    private func scrollPreviewToHeading(_ headingIndex: Int) {
-        guard let webView = scrollSyncManager.previewWebView else { return }
-
-        let js = """
-        (function() {
-            var headings = document.querySelectorAll('h1,h2,h3,h4,h5,h6');
-            if (headings.length > \(headingIndex)) {
-                headings[\(headingIndex)].scrollIntoView({behavior:'smooth', block:'start'});
-            }
-        })();
-        """
-        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     // MARK: - 드래그 앤 드롭 처리 (파일)

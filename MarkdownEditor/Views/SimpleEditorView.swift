@@ -213,12 +213,17 @@ struct MarkdownNSTextView: NSViewRepresentable {
 
         // 초기 내용 및 스타일 설정
         textView.string = content
+        // string 대입은 커서를 문서 끝으로 보낸다. 패널을 껐다 켠 경우 이전 커서 위치를 복원한다.
+        let length = (content as NSString).length
+        let saved = scrollSyncManager?.lastEditorSelection ?? NSRange(location: 0, length: 0)
+        textView.setSelectedRange(NSMaxRange(saved) <= length ? saved : NSRange(location: 0, length: 0))
         context.coordinator.markContentSynced(content)
         context.coordinator.beginFullLayoutPrecompute(for: textView)
         applyTheme(to: textView, coordinator: context.coordinator)
 
         // 액션 핸들러 연결
         actionHandler?.textView = textView
+        context.coordinator.actionHandler = actionHandler
 
         // 찾기/바꾸기 매니저에 텍스트뷰 연결
         findReplaceManager?.textView = textView
@@ -317,6 +322,18 @@ struct MarkdownNSTextView: NSViewRepresentable {
         context.coordinator.findReplaceManager = findReplaceManager
     }
 
+    /// 에디터를 숨기면 매니저들이 화면에 없는 텍스트뷰를 조작하지 않도록 참조를 끊는다.
+    /// 뷰가 교체되는 경우에는 새 뷰가 먼저 등록되어 있을 수 있으므로 자기 자신일 때만 비운다.
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        if let sync = coordinator.scrollSyncManager, sync.editorScrollView === scrollView {
+            sync.editorScrollView = nil
+            sync.editorLineToOffset = nil
+        }
+        let textView = scrollView.documentView
+        if coordinator.actionHandler?.textView === textView { coordinator.actionHandler?.textView = nil }
+        if coordinator.findReplaceManager?.textView === textView { coordinator.findReplaceManager?.textView = nil }
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(content: $content, lineCount: $lineCount, scrollState: scrollState, onContentChange: onContentChange)
     }
@@ -356,6 +373,7 @@ struct MarkdownNSTextView: NSViewRepresentable {
         var onCursorLineChange: ((Int) -> Void)?
         var scrollSyncManager: ScrollSyncManager?
         weak var findReplaceManager: FindReplaceManager?
+        weak var actionHandler: EditorActionHandler?
         var isUpdating = false
         private var lastSelectionTime: CFTimeInterval = 0
 
@@ -512,6 +530,7 @@ struct MarkdownNSTextView: NSViewRepresentable {
 
             // 현재 라인 번호 계산
             let cursorPosition = textView.selectedRange().location
+            scrollSyncManager?.lastEditorSelection = textView.selectedRange()
             let currentLine = lineNumber(for: cursorPosition, in: textView.string)  // 0-based
             lastSelectionTime = CACurrentMediaTime()
             DebugLogger.shared.log("[Outline] textViewDidChangeSelection: cursorPos:\(cursorPosition), line:\(currentLine), lastSelectionTime:\(lastSelectionTime)")

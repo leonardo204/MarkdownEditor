@@ -153,14 +153,14 @@
 "header.auto_reload" = "自動再読み込み";
 "header.show_preview" = "プレビューを表示";
 "header.hide_preview" = "プレビューを隠す";
+"header.show_editor" = "エディタを表示";
+"header.hide_editor" = "エディタを隠す";
 "status.words" = "%d 単語";
 "status.chars" = "%d 文字";
 "status.reading_time" = "%d 分";
 "status.reading_time_short" = "1分未満";
 "outline.title" = "アウトライン";
 "outline.empty" = "見出しなし";
-"outline.target.editor" = "エディタ";
-"outline.target.preview" = "プレビュー";
 
 /* ===== ツールバー ===== */
 "toolbar.heading" = "見出し";

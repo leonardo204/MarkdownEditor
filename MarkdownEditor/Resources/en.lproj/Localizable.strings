@@ -153,14 +153,14 @@
 "header.auto_reload" = "Auto reload";
 "header.show_preview" = "Show Preview";
 "header.hide_preview" = "Hide Preview";
+"header.show_editor" = "Show Editor";
+"header.hide_editor" = "Hide Editor";
 "status.words" = "%d words";
 "status.chars" = "%d characters";
 "status.reading_time" = "%d min";
 "status.reading_time_short" = "< 1 min";
 "outline.title" = "Outline";
 "outline.empty" = "No headings";
-"outline.target.editor" = "Editor";
-"outline.target.preview" = "Preview";
 
 /* ===== Toolbar ===== */
 "toolbar.heading" = "Heading";

@@ -153,14 +153,14 @@
 "header.auto_reload" = "자동 새로고침";
 "header.show_preview" = "미리보기 표시";
 "header.hide_preview" = "미리보기 숨기기";
+"header.show_editor" = "에디터 표시";
+"header.hide_editor" = "에디터 숨기기";
 "status.words" = "%d 단어";
 "status.chars" = "%d 글자";
 "status.reading_time" = "%d분";
 "status.reading_time_short" = "1분 미만";
 "outline.title" = "아웃라인";
 "outline.empty" = "제목 없음";
-"outline.target.editor" = "에디터";
-"outline.target.preview" = "미리보기";
 
 /* ===== 툴바 ===== */
 "toolbar.heading" = "제목";

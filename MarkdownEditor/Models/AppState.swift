@@ -13,6 +13,8 @@ class AppState: ObservableObject {
     // MARK: - 미리보기 설정
     @Published var autoReloadPreview: Bool = true
     @Published var showPreviewPane: Bool = true
+    // 에디터 패널 표시 여부. 에디터와 미리보기 중 하나는 항상 표시한다.
+    @Published var showEditorPane: Bool = true
 
     // MARK: - 에디터 설정
     @Published var showLineNumbers: Bool = true
@@ -21,9 +23,6 @@ class AppState: ObservableObject {
 
     // MARK: - 탭 설정
     @Published var openFilesInNewTab: Bool = true  // true: 새 탭, false: 새 윈도우
-
-    // MARK: - 아웃라인 설정
-    @Published var outlineScrollTarget: OutlineScrollTarget = .editor
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -49,6 +48,7 @@ class AppState: ObservableObject {
 
         autoReloadPreview = defaults.object(forKey: "autoReloadPreview") as? Bool ?? true
         showPreviewPane = defaults.object(forKey: "showPreviewPane") as? Bool ?? true
+        showEditorPane = (defaults.object(forKey: "showEditorPane") as? Bool ?? true) || !showPreviewPane
         showLineNumbers = defaults.object(forKey: "showLineNumbers") as? Bool ?? true
 
         let savedFontSize = defaults.float(forKey: "fontSize")
@@ -58,12 +58,6 @@ class AppState: ObservableObject {
 
         // 탭 설정 로드 (기본값: 새 탭에서 열기)
         openFilesInNewTab = defaults.object(forKey: "openFilesInNewTab") as? Bool ?? true
-
-        // 아웃라인 설정 로드
-        if let rawValue = defaults.string(forKey: "outlineScrollTarget"),
-           let target = OutlineScrollTarget(rawValue: rawValue) {
-            outlineScrollTarget = target
-        }
     }
 
     // MARK: - UserDefaults 변경 관찰 (Settings에서 @AppStorage 변경 시 실시간 반영)
@@ -113,6 +107,11 @@ class AppState: ObservableObject {
 
         // 미리보기 패널 표시
         let savedShowPreviewPane = defaults.object(forKey: "showPreviewPane") as? Bool ?? true
+        // 에디터 패널 표시 (설정에서 미리보기를 끄면 빈 화면이 되지 않도록 에디터를 다시 표시한다)
+        let savedShowEditorPane = (defaults.object(forKey: "showEditorPane") as? Bool ?? true) || !savedShowPreviewPane
+        if showEditorPane != savedShowEditorPane {
+            showEditorPane = savedShowEditorPane
+        }
         if showPreviewPane != savedShowPreviewPane {
             showPreviewPane = savedShowPreviewPane
         }
@@ -125,11 +124,11 @@ class AppState: ObservableObject {
         defaults.set(previewTheme.rawValue, forKey: "previewTheme")
         defaults.set(autoReloadPreview, forKey: "autoReloadPreview")
         defaults.set(showPreviewPane, forKey: "showPreviewPane")
+        defaults.set(showEditorPane, forKey: "showEditorPane")
         defaults.set(showLineNumbers, forKey: "showLineNumbers")
         defaults.set(Float(fontSize), forKey: "fontSize")
         defaults.set(fontName, forKey: "fontName")
         defaults.set(openFilesInNewTab, forKey: "openFilesInNewTab")
-        defaults.set(outlineScrollTarget.rawValue, forKey: "outlineScrollTarget")
 
         // App Group에 Quick Look용 설정 동기화
         if let groupDefaults = UserDefaults(suiteName: "group.com.zerolive.MarkdownEditor") {
@@ -255,19 +254,6 @@ enum EditorTheme: String, CaseIterable {
         switch self {
         case .dark: return NSColor(red: 0.451, green: 0.475, blue: 0.545, alpha: 1.0)  // #73798B
         case .light: return NSColor(red: 0.596, green: 0.616, blue: 0.663, alpha: 1.0) // #989DA9
-        }
-    }
-}
-
-// MARK: - 아웃라인 스크롤 대상
-enum OutlineScrollTarget: String, CaseIterable {
-    case editor
-    case preview
-
-    var displayName: String {
-        switch self {
-        case .editor: return L("outline.target.editor")
-        case .preview: return L("outline.target.preview")
         }
     }
 }

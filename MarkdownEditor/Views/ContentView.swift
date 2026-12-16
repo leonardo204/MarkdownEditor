@@ -48,6 +48,57 @@ class ScrollSyncManager: ObservableObject {
     // 프리뷰→에디터 역동기화가 매 틱 O(n) 스캔을 하지 않도록 빠른 조회를 주입받는다.
     var editorLineToOffset: ((Int) -> Int)?
 
+    // MARK: - 에디터 패널 숨김 지원
+
+    /// 에디터가 화면에 있는지. 숨긴 직후에는 뷰가 아직 해제되지 않았을 수 있어 윈도우 소속까지 확인한다.
+    var isEditorVisible: Bool { editorScrollView?.window != nil }
+
+    /// 프리뷰가 마지막으로 표시한 소스 라인. 에디터를 다시 표시할 때와 프리뷰 재로드 시 위치 복원에 쓴다.
+    var lastPreviewLine: Double = 0
+
+    /// 마지막 에디터 선택 범위. 에디터 뷰가 다시 만들어질 때 커서 위치를 복원한다.
+    var lastEditorSelection = NSRange(location: 0, length: 0)
+
+    /// 에디터가 숨겨진 동안 프리뷰 스크롤 위치를 아웃라인에 알린다.
+    var onPreviewLineChange: ((Int) -> Void)?
+
+    /// 에디터 패널을 켜거나 끈 뒤 양쪽을 같은 소스 라인으로 다시 맞춘다.
+    /// 패널 폭이 바뀌면 줄바꿈이 달라져 같은 스크롤 좌표가 다른 내용을 표시하기 때문이다.
+    func realign(toLine line: Double, restoresEvenSplit: Bool) {
+        if isEditorVisible,
+           let textView = editorScrollView?.documentView as? NSTextView,
+           let textContainer = textView.textContainer {
+            // HSplitView는 나중에 추가된 패널을 최소 폭으로 넣으므로 절반으로 맞춘다
+            if restoresEvenSplit {
+                var ancestor = previewWebView?.superview
+                while let view = ancestor, !(view is NSSplitView) { ancestor = view.superview }
+                if let splitView = ancestor as? NSSplitView, splitView.subviews.count > 1 {
+                    splitView.setPosition(splitView.bounds.width / 2, ofDividerAt: 0)
+                    splitView.layoutSubtreeIfNeeded()
+                }
+            }
+            // 새로 만든 텍스트뷰는 레이아웃이 끝나야 높이가 확정되어 스크롤 범위가 생긴다
+            textView.layoutManager?.ensureLayout(for: textContainer)
+            textView.sizeToFit()
+            syncEditorToLine(line)
+        }
+        lastPreviewLine = line
+        previewWebView?.evaluateJavaScript("if(typeof meScrollToLine==='function')meScrollToLine(\(line));",
+                                           completionHandler: nil)
+    }
+
+    /// 아웃라인 위에서 발생한 휠을 문서에 전달한다. 에디터가 있으면 에디터로 보내고
+    /// (프리뷰는 스크롤 동기화로 따라온다), 없으면 프리뷰를 직접 스크롤한다.
+    func forwardScrollWheel(_ event: NSEvent) {
+        if isEditorVisible, let editorScrollView {
+            editorScrollView.scrollWheel(with: event)
+        } else if let previewWebView {
+            let dy = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 10)
+            guard dy != 0 else { return }
+            previewWebView.evaluateJavaScript("window.scrollBy(0, \(-dy));", completionHandler: nil)
+        }
+    }
+
     // MARK: - 에디터 스크롤 시 프리뷰 동기화 (VSCode식 라인 앵커 보간)
 
     /// 프로그램적 에디터 스크롤 구간인지 (스크롤 핸들러의 무거운 작업을 건너뛰는 판단에 사용)
@@ -71,6 +122,7 @@ class ScrollSyncManager: ObservableObject {
         let now = CACurrentMediaTime()
         guard now - lastSyncTime >= 0.016 else { return }
         lastSyncTime = now
+        lastPreviewLine = Double(line)
 
         webView.evaluateJavaScript("if(typeof meScrollToLine==='function')meScrollToLine(\(line));",
                                    completionHandler: nil)
@@ -86,6 +138,12 @@ class ScrollSyncManager: ObservableObject {
         // 로드 정착 창: 크기를 모르는 리소스(원격 이미지 등)가 뒤늦게 로드되며 일으키는
         // 초기 리플로우를 사용자 스크롤로 오인하지 않도록 억제한다.
         if now < loadSettleUntil { return }
+
+        lastPreviewLine = sourceLine
+        if !isEditorVisible {
+            onPreviewLineChange?(Int(sourceLine))
+            return
+        }
 
         // 방향 우선순위: 사용자가 에디터를 스크롤하는 중이면 프리뷰가 에디터를 되돌리지 못하게 한다.
         // 양방향 동시 동기화는 항상 위험하므로 최근 조작 주체를 우선한다.
@@ -104,6 +162,7 @@ class ScrollSyncManager: ObservableObject {
     /// 프리뷰를 지정 소스 라인으로 프로그램적 스크롤한다(로드 직후 초기 정렬용).
     /// 되돌아오는 scroll 이벤트는 사용자 입력이 없으므로 JS 게이트가 걸러낸다.
     func scrollPreviewToLine(_ line: Int, in webView: WKWebView) {
+        lastPreviewLine = Double(line)
         webView.evaluateJavaScript("if(typeof meScrollToLine==='function')meScrollToLine(\(line));",
                                    completionHandler: nil)
     }
@@ -153,9 +212,10 @@ class ScrollSyncManager: ObservableObject {
     }
 
     /// 에디터 현재 커서 라인(0-based) — 프리뷰 로드 직후 초기 정렬용(1회성이라 O(n) 허용).
+    /// 에디터가 숨겨져 있으면 프리뷰가 보고 있던 라인을 돌려준다.
     func getEditorCursorLine() -> Int {
         guard let scrollView = editorScrollView,
-              let textView = scrollView.documentView as? NSTextView else { return 0 }
+              let textView = scrollView.documentView as? NSTextView else { return Int(lastPreviewLine) }
         let ns = textView.string as NSString
         let loc = min(textView.selectedRange().location, ns.length)
         return ns.substring(to: loc).components(separatedBy: "\n").count - 1
@@ -217,9 +277,11 @@ struct EditorPreviewSplitView: View {
                 OutlineView(
                     content: documentManager.content,
                     outlineState: outlineState,
-                    onSelectHeading: onSelectHeading,
-                    scrollTarget: $appState.outlineScrollTarget
+                    onSelectHeading: onSelectHeading
                 )
+                .background(OutlineWheelForwarder { [weak scrollSyncManager] event in
+                    scrollSyncManager?.forwardScrollWheel(event)
+                })
                 Divider()
             }
 
@@ -227,8 +289,11 @@ struct EditorPreviewSplitView: View {
             GeometryReader { geo in
                 if appState.showPreviewPane {
                     HSplitView {
-                        editorPanel
-                            .frame(minWidth: 300, idealWidth: geo.size.width / 2)
+                        // 프리뷰는 유지한 채 에디터만 넣고 뺀다 (프리뷰 재로드 방지)
+                        if appState.showEditorPane {
+                            editorPanel
+                                .frame(minWidth: 300, idealWidth: geo.size.width / 2)
+                        }
                         previewPanel
                             .frame(minWidth: 300, idealWidth: geo.size.width / 2)
                     }
@@ -289,7 +354,8 @@ struct EditorPreviewSplitView: View {
             // 미리보기 헤더
             PreviewHeader(
                 theme: $appState.previewTheme,
-                autoReload: $appState.autoReloadPreview
+                autoReload: $appState.autoReloadPreview,
+                appState: appState
             )
 
             Divider()
@@ -371,19 +437,43 @@ struct EditorHeader: View {
 struct PreviewHeader: View {
     @Binding var theme: PreviewTheme
     @Binding var autoReload: Bool
+    @ObservedObject var appState: AppState
 
-    var body: some View {
+    // 에디터 토글 (에디터를 숨기면 에디터 헤더도 사라지므로 미리보기 헤더에 둔다)
+    private func editorToggle(showsTitle: Bool) -> some View {
+        Toggle(isOn: Binding(
+            get: { appState.showEditorPane },
+            set: { newValue in
+                appState.showEditorPane = newValue
+                appState.saveSettings()
+            }
+        )) {
+            HStack(spacing: 4) {
+                Image(systemName: appState.showEditorPane ? "rectangle.split.2x1.fill" : "rectangle.fill")
+                    .font(.system(size: 12))
+                if showsTitle {
+                    Text("header.editor")
+                        .font(.system(size: 11))
+                        .fixedSize()
+                }
+            }
+            .foregroundColor(appState.showEditorPane ? .accentColor : .secondary)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .help(appState.showEditorPane ? "header.hide_editor" : "header.show_editor")
+        .accessibilityLabel(appState.showEditorPane ? L("header.hide_editor") : L("header.show_editor"))
+    }
+
+    private func controls(showsToggleTitle: Bool) -> some View {
         HStack {
-            Text("header.preview")
-                .font(.headline)
-                .foregroundColor(.secondary)
-
-            Spacer()
+            editorToggle(showsTitle: showsToggleTitle)
 
             // 자동 새로고침 체크박스
             Toggle("header.auto_reload", isOn: $autoReload)
                 .toggleStyle(.checkbox)
                 .font(.caption)
+                .lineLimit(1)
 
             // 테마 선택
             Picker(L("header.theme"), selection: $theme) {
@@ -393,6 +483,24 @@ struct PreviewHeader: View {
             }
             .pickerStyle(.menu)
             .frame(width: 100)
+        }
+    }
+
+    var body: some View {
+        HStack {
+            Text("header.preview")
+                .font(.headline)
+                .foregroundColor(.secondary)
+
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            // 폭이 좁으면 토글 이름을 생략하고 아이콘만 표시한다
+            ViewThatFits(in: .horizontal) {
+                controls(showsToggleTitle: true)
+                controls(showsToggleTitle: false)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -444,13 +552,64 @@ struct OutlineItem: Identifiable {
     let line: Int       // 0-based line number
 }
 
+// MARK: - 아웃라인 휠 전달
+// 목록이 한 화면에 다 들어와 스크롤할 것이 없으면 휠을 문서로 보낸다.
+// 목록이 넘치면 개입하지 않고 아웃라인 자체가 스크롤되게 둔다.
+struct OutlineWheelForwarder: NSViewRepresentable {
+    let onForward: (NSEvent) -> Void
+
+    func makeNSView(context: Context) -> ForwarderView { ForwarderView() }
+
+    func updateNSView(_ view: ForwarderView, context: Context) {
+        view.onForward = onForward
+    }
+
+    static func dismantleNSView(_ view: ForwarderView, coordinator: ()) {
+        view.removeMonitor()
+    }
+
+    final class ForwarderView: NSView {
+        var onForward: ((NSEvent) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, self.shouldForward(event) else { return event }
+                self.onForward?(event)
+                return nil
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        deinit { removeMonitor() }
+
+        private func shouldForward(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+            // hitTest는 superview 좌표계를 받는다
+            guard let content = window.contentView else { return false }
+            let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            let hit = content.hitTest(point)
+            let scrollView = (hit as? NSScrollView) ?? hit?.enclosingScrollView
+            guard let scrollView, let document = scrollView.documentView else { return true }
+            return document.frame.height <= scrollView.contentView.bounds.height + 1
+        }
+    }
+}
+
 // MARK: - 아웃라인 뷰
 struct OutlineView: View {
     let content: String
     // 커서 라인 변경을 실제로 구독하는 유일한 뷰
     @ObservedObject var outlineState: OutlineState
     var onSelectHeading: ((Int, Int) -> Void)?  // (line number, heading index) callback
-    @Binding var scrollTarget: OutlineScrollTarget
 
     private var currentLine: Int { outlineState.currentLine }  // 에디터 커서의 현재 라인 (0-based)
 
@@ -515,13 +674,6 @@ struct OutlineView: View {
                     .font(.headline)
                     .foregroundColor(.secondary)
                 Spacer()
-                Picker("", selection: $scrollTarget) {
-                    ForEach(OutlineScrollTarget.allCases, id: \.self) { target in
-                        Text(target.displayName).tag(target)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 120)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

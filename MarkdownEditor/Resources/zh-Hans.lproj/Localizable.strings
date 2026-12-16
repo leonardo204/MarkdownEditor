@@ -153,14 +153,14 @@
 "header.auto_reload" = "自动重新载入";
 "header.show_preview" = "显示预览";
 "header.hide_preview" = "隐藏预览";
+"header.show_editor" = "显示编辑器";
+"header.hide_editor" = "隐藏编辑器";
 "status.words" = "%d 个词";
 "status.chars" = "%d 个字符";
 "status.reading_time" = "%d 分钟";
 "status.reading_time_short" = "< 1 分钟";
 "outline.title" = "大纲";
 "outline.empty" = "没有标题";
-"outline.target.editor" = "编辑器";
-"outline.target.preview" = "预览";
 
 /* ===== 工具栏 ===== */
 "toolbar.heading" = "标题";

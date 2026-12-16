@@ -51,6 +51,9 @@ class FindReplaceManager: ObservableObject {
     // 프리뷰가 현재 화면에 표시 중인지 (weak 참조가 살아있으면 표시 중)
     var isPreviewAvailable: Bool { previewWebView != nil }
 
+    // 에디터가 현재 화면에 표시 중인지 (숨기면 윈도우에서 빠진다)
+    var isEditorAvailable: Bool { textView?.window != nil }
+
     private let highlightColor = NSColor.systemYellow.withAlphaComponent(0.4)
     private let currentHighlightColor = NSColor.systemOrange.withAlphaComponent(0.6)
 
@@ -63,7 +66,7 @@ class FindReplaceManager: ObservableObject {
 
     func show(withReplace: Bool = false) {
         // 검색 대상 자동 선택: 프리뷰가 표시 중이고 마지막 상호작용이 프리뷰였다면 프리뷰
-        searchTarget = (isPreviewAvailable && lastActivePane == .preview) ? .preview : .editor
+        searchTarget = (isPreviewAvailable && (lastActivePane == .preview || !isEditorAvailable)) ? .preview : .editor
 
         // 프리뷰 검색 시 바꾸기는 지원하지 않음
         showReplace = withReplace && searchTarget == .editor
@@ -433,8 +436,8 @@ struct FindReplaceBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // 검색 대상 선택 (프리뷰가 표시 중일 때만)
-            if manager.isPreviewAvailable {
+            // 검색 대상 선택 (에디터와 프리뷰가 모두 표시 중일 때만)
+            if manager.isPreviewAvailable && manager.isEditorAvailable {
                 Picker("", selection: $manager.searchTarget) {
                     Text("find.target.editor").tag(FindReplaceManager.SearchTarget.editor)
                     Text("find.target.preview").tag(FindReplaceManager.SearchTarget.preview)
